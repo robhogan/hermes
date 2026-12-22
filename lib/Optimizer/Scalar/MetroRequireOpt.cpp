@@ -16,6 +16,14 @@
 /// this argument, stopping at calls.  These get a new "metro-require"
 /// attribute.  These may get treated specially in other optimization passes,
 /// or in codegen.
+///
+/// Calls with the attribute may return a cached result without calling require.
+/// That is only correct if a module never replaces its exports object after
+/// another module could have seen it, so the pass also checks how each module
+/// factory function uses its "module" argument.  Calls that require a module
+/// which may replace its exports too late are left as ordinary calls.  A module
+/// whose factory function isn't in this Module can't be checked, and calls that
+/// require it keep the attribute.
 //===----------------------------------------------------------------------===//
 
 #define DEBUG_TYPE "metrorequire"
@@ -30,6 +38,9 @@
 #include "llvh/ADT/SmallString.h"
 #include "llvh/Support/Debug.h"
 #include "llvh/Support/Path.h"
+
+#include <algorithm>
+#include <unordered_set>
 
 STATISTIC(NumRequireCalls, "Number of require() calls found");
 STATISTIC(NumRequireCallsResolved, "Number of require() calls resolved");
@@ -76,6 +87,11 @@ class MetroRequireImpl {
         : call(call), resolvedTarget(resolvedTarget) {}
   };
 
+  /// The IDs of the modules that may replace their exports after another module
+  /// could have required them.  The result of requiring them can't be cached.
+  /// Every uint32_t is a valid ID, including the keys that a DenseSet reserves.
+  std::unordered_set<uint32_t> uncacheableModules_{};
+
   /// True if we've resolved at least one require call.
   bool resolvedRequireCalls_{false};
 
@@ -103,15 +119,110 @@ class MetroRequireImpl {
       SMLoc errorLoc);
 };
 
+/// The index of the "require" parameter of a module factory function, counting
+/// 'this': (this, global, require, importDefault, importAll, module, exports).
+static constexpr unsigned kRequireIndex = 2;
+
+/// The index of the "module" parameter of a module factory function.
+static constexpr unsigned kModuleIndex = 5;
+
+/// \return true if \p I may execute JS, which could require the module being
+///   loaded.
+static bool mayExecuteJS(Instruction &I) {
+  // Defining a named property of an object literal can't, although the
+  // instructions that do it have that side effect.
+  Value *object = nullptr;
+  Value *property = nullptr;
+  if (auto *define = llvh::dyn_cast<DefineOwnPropertyInst>(&I)) {
+    object = define->getObject();
+    property = define->getProperty();
+  } else if (auto *define = llvh::dyn_cast<DefineOwnGetterSetterInst>(&I)) {
+    object = define->getObject();
+    property = define->getProperty();
+  }
+  if (object && llvh::isa<AllocObjectLiteralInst>(object) &&
+      llvh::isa<LiteralString>(property)) {
+    return false;
+  }
+
+  return I.getSideEffect().getExecuteJS();
+}
+
+/// Determine whether a module may replace its exports (i.e. assign to
+/// `module.exports`) after another module could have required it.
+/// \param moduleFactoryFunction the factory function of the module.
+/// \return false if it never does, or true if it does or that can't be
+///   determined.
+static bool mayReplaceExportsLate(Function *moduleFactoryFunction) {
+  // The factory could reach the module object through `arguments` or a rest
+  // parameter.
+  if (capturesArgumentVector(moduleFactoryFunction)) {
+    return true;
+  }
+
+  // A factory function with too few parameters to have "module" has no other
+  // way to reach the module object.
+  if (moduleFactoryFunction->getJSDynamicParams().size() <= kModuleIndex) {
+    return false;
+  }
+
+  /// \return true if \p property is the name "exports".
+  auto isExports = [](Value *property) {
+    auto *name = llvh::dyn_cast<LiteralString>(property);
+    return name && name->getValue().str() == "exports";
+  };
+
+  // The module object may only be used to read `module.exports`, which is an
+  // own data property, or to assign it before any JS could have executed.
+  // Any other use may let the object escape, or call an accessor on it.
+  for (Instruction *module :
+       moduleFactoryFunction->getJSDynamicParam(kModuleIndex)->getUsers()) {
+    assert(
+        llvh::isa<LoadParamInst>(module) &&
+        "Use of JSDynamicParam must be LoadParamInst");
+    for (Instruction *I : module->getUsers()) {
+      if (auto *load = llvh::dyn_cast<LoadPropertyInst>(I)) {
+        if (isExports(load->getProperty())) {
+          assert(
+              load->getObject() == module &&
+              "module must be the object, as the property is a literal");
+          continue;
+        }
+      } else if (auto *store = llvh::dyn_cast<StorePropertyInst>(I)) {
+        // Only the entry block is known not to follow any other block.
+        BasicBlock *BB = store->getParent();
+        if (store->getStoredValue() != module &&
+            isExports(store->getProperty()) &&
+            BB == &*moduleFactoryFunction->begin() &&
+            std::none_of(BB->begin(), store->getIterator(), mayExecuteJS)) {
+          assert(
+              store->getObject() == module &&
+              "module must be the object, as it is not the value or property");
+          continue;
+        }
+      }
+      return true;
+    }
+  }
+
+  return false;
+}
+
 bool MetroRequireImpl::run() {
-  for (const auto &jsModuleFactoryFunc : M_->jsModuleFactoryFunctions()) {
-    resolveMetroModule(jsModuleFactoryFunc);
+  // Classify every module before resolving any call, because a call may
+  // require a module whose factory function comes later.
+  for (const auto &[factoryFunc, moduleID] : M_->jsModuleFactoryFunctions()) {
+    if (mayReplaceExportsLate(factoryFunc)) {
+      uncacheableModules_.insert(moduleID);
+    }
+  }
+
+  for (const auto &entry : M_->jsModuleFactoryFunctions()) {
+    resolveMetroModule(entry.first);
   }
 
   return resolvedRequireCalls_;
 }
-
-static constexpr unsigned kRequireIndex = 2;
 
 void MetroRequireImpl::resolveMetroModule(Function *moduleFactoryFunction) {
   // Module factory functions must have enough arguments (including 'this')
@@ -354,6 +465,12 @@ void MetroRequireImpl::resolveRequireCall(
         Warning::UnresolvedStaticRequire,
         call->getLocation(),
         "require call whose 'this' is not undefined");
+    return;
+  }
+
+  // The target may replace its exports, so every call must see the current
+  // ones.
+  if (uncacheableModules_.count(litNum->asUInt32())) {
     return;
   }
 

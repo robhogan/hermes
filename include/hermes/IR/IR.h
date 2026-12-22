@@ -2288,8 +2288,9 @@ class Module : public Value {
   /// If empty, this has not been generated yet.
   CJSModuleUseGraph cjsModuleUseGraph_{};
 
-  /// The (JS) module factory function for the (hermes) module.
-  llvh::DenseSet<Function *> jsModuleFactoryFunctions_;
+  /// The (JS) module factory functions for the (hermes) module, each mapped to
+  /// the ID of the JS module that it defines.
+  llvh::DenseMap<Function *, uint32_t> jsModuleFactoryFunctions_;
 
   /// The raw strings of each tagged template site, indexed by the site's
   /// template object ID.
@@ -2547,11 +2548,12 @@ class Module : public Value {
     cjsModulesResolved_ = cjsModulesResolved;
   }
 
-  /// The (JS) module factory function for the (hermes) module.
-  llvh::DenseSet<Function *> &jsModuleFactoryFunctions() {
+  /// The (JS) module factory functions for the (hermes) module, each mapped to
+  /// the ID of the JS module that it defines.
+  llvh::DenseMap<Function *, uint32_t> &jsModuleFactoryFunctions() {
     return jsModuleFactoryFunctions_;
   }
-  const llvh::DenseSet<Function *> &jsModuleFactoryFunctions() const {
+  const llvh::DenseMap<Function *, uint32_t> &jsModuleFactoryFunctions() const {
     return jsModuleFactoryFunctions_;
   }
 

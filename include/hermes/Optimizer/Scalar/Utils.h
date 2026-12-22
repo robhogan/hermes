@@ -79,5 +79,9 @@ bool deleteUnusedFunctionsAndVariables(Module *M);
 /// Returns whether \p F has a try/catch.
 bool functionHasTryCatch(Function *F);
 
+/// \return true if \p F accesses its arguments other than through its formal
+/// parameters, i.e. through `arguments` or a rest parameter.
+bool capturesArgumentVector(Function *F);
+
 } // namespace hermes
 #endif // HERMES_OPTIMIZER_SCALAR_UTILS_H

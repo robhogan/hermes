@@ -26,26 +26,6 @@ STATISTIC(NumArgsOpt, "Number of arguments optimized");
 using namespace hermes;
 using llvh::dbgs;
 
-/// \returns True if the function access arguments not through the formal
-/// parameters.
-static bool capturesArgumentVector(Function *F) {
-  for (auto &BB : *F) {
-    for (auto &I : BB) {
-      if (llvh::isa<CreateArgumentsInst>(I))
-        return true;
-      if (auto *CB = llvh::dyn_cast<CallBuiltinInst>(&I)) {
-        if (CB->getBuiltinIndex() ==
-                BuiltinMethod::HermesBuiltin_copyRestArgs ||
-            CB->getBuiltinIndex() ==
-                BuiltinMethod::HermesBuiltin_copyRestArgsFast)
-          return true;
-      }
-    }
-  }
-
-  return false;
-}
-
 /// Optimize the calls to F, and the use of literals in F.
 /// \returns true if some code changed.
 static bool performFSO(Function *F, std::vector<Function *> &worklist) {

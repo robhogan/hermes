@@ -975,7 +975,6 @@ Value *ESTreeIRGen::genSHBuiltinModuleFactory(
   // Success of cast ensured by checks in SemanticResolver.
   const auto *modIdNumLit = llvh::cast<ESTree::NumericLiteralNode>(modIdArg);
   unsigned exportModId = static_cast<unsigned>(modIdNumLit->_value);
-  (void)exportModId;
   assert(
       static_cast<double>(exportModId) == modIdNumLit->_value &&
       "Ensured by checks in SemanticResolver.");
@@ -999,7 +998,7 @@ Value *ESTreeIRGen::genSHBuiltinModuleFactory(
   // Remember the factory functions.  Unless we're doing lazy compilation,
   // in which case the optimization that needs them will never run.
   if (!Mod->getContext().isLazyCompilation()) {
-    Mod->jsModuleFactoryFunctions().insert(calledFunc);
+    Mod->jsModuleFactoryFunctions().try_emplace(calledFunc, exportModId);
   }
   return res;
 }

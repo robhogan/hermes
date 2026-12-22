@@ -294,6 +294,24 @@ bool functionHasTryCatch(Function *F) {
   return false;
 }
 
+bool capturesArgumentVector(Function *F) {
+  for (auto &BB : *F) {
+    for (auto &I : BB) {
+      if (llvh::isa<CreateArgumentsInst>(I))
+        return true;
+      if (auto *CB = llvh::dyn_cast<CallBuiltinInst>(&I)) {
+        if (CB->getBuiltinIndex() ==
+                BuiltinMethod::HermesBuiltin_copyRestArgs ||
+            CB->getBuiltinIndex() ==
+                BuiltinMethod::HermesBuiltin_copyRestArgsFast)
+          return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 } // namespace hermes
 
 #undef DEBUG_TYPE
